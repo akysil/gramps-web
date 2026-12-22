@@ -1,0 +1,99 @@
+# Written by the open-source factory (npm run review / verify): never part of a PR.
+name: factory-checks
+on:
+  push:
+    branches: ['factory-checks/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      FC_BASE: 0ce81360ef9edd0a4fd3d3e8837a64bfb92600e2
+      FC_BASE_BRANCH: "main"
+      FC_BODY: "IyMgTGlua2VkIGlzc3VlCgpDbG9zZXMgIzE4MDIKCiMjIFdoYXQgdGhpcyBjaGFuZ2VzCgpVbmxpbmtpbmcgYSBwYXJlbnQgb3IgY2hpbGQgZnJvbSB0aGUgcGVyc29uIHBhZ2Ugbm93IHNhdmVzIHRoZSBmYW1pbHkgc28gdGhlIEFQSSB1cGRhdGVzIGJvdGggcmVjb3JkcyBpbiBvbmUgdHJhbnNhY3Rpb24uIElmIHRoZSBmYW1pbHkgbm8gbG9uZ2VyIGxpc3RzIHRoZSBwZXJzb24gaW4gdGhhdCByb2xlLCB0aGUgYnV0dG9uIHJlbW92ZXMgdGhlIHN0YWxlIGxpbmsgZnJvbSB0aGUgcGVyc29uIGFsb25lLgoKVGhpcyBkb2Vzbid0IHJlcGFpciBsaW5rcyBsZWZ0IG9ubHkgb24gdGhlIGZhbWlseSBieSBlYXJsaWVyIHVubGlua3MuCgojIyBIb3cgaXQgd2FzIHRlc3RlZAoKUmFuIGJvdGggdW5saW5rIGJ1dHRvbnMgYWdhaW5zdCBhIGxvY2FsIFNRTGl0ZSB0cmVlIHdpdGggR3JhbXBzIFdlYiBBUEkgMy4yNy4yLiBDaGVja2VkIGJvdGggcGFyZW50IHNsb3RzIGFuZCBhIGNoaWxkLCB0aGVuIHJlbG9hZGVkIHRoZSByZWNvcmRzIGFuZCB2ZXJpZmllZCB0aGUgdHJhbnNhY3Rpb24sIHJlbWFpbmluZyBmYW1pbHkgbWVtYmVycywgcmVsYXRpb25zaGlwIHR5cGVzLCBjaXRhdGlvbnMsIG5vdGVzIGFuZCBldmVudHMuIENoZWNrZWQgdGhhdCBzdGFsZSBwYXJlbnQgYW5kIGNoaWxkIGxpbmtzIGFyZSByZW1vdmVkIHdpdGhvdXQgY2hhbmdpbmcgdGhlIGZhbWlseS4gQWxsIDQzIGV4aXN0aW5nIHRhcmdldGVkIHRlc3RzLCBsaW50IG9uIHRoZSBjaGFuZ2VkIGZpbGVzIGFuZCB0eXBlY2hlY2sgcGFzc2VkLgoKLS0tCgotIFt4XSBJIGhhdmUgcmVhZCBbQ09OVFJJQlVUSU5HLm1kXShodHRwczovL2dpdGh1Yi5jb20vZ3JhbXBzLXByb2plY3QvZ3JhbXBzLXdlYi9ibG9iL21haW4vQ09OVFJJQlVUSU5HLm1kKQotIFt4XSBUaGlzIHdhcyBkaXNjdXNzZWQgaW4gYW4gaXNzdWUgZmlyc3QsIG9yIGl0IGlzIHNtYWxsIGVub3VnaCBub3QgdG8gbmVlZCBvbmUKLSBbeF0gSSB3cm90ZSB0aGlzIG15c2VsZiwgb3IgdXNlZCBhbiBBSSBhc3Npc3RhbnQgYW5kIGhhdmUgcmV2aWV3ZWQgZXZlcnkgbGluZQ=="
+      NX_DAEMON: 'false'
+    steps:
+      - name: machine
+        run: df -h / || true; nproc; free -g || true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: the tree to verify
+        run: |
+          git checkout --detach HEAD^
+          git update-ref "refs/remotes/origin/$FC_BASE_BRANCH" "$FC_BASE"
+          git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$FC_BASE_BRANCH"
+          echo "tree $(git rev-parse 'HEAD^{tree}') on $(git merge-base HEAD "origin/$FC_BASE_BRANCH")"
+          git config --global user.name "$(git log -1 --format=%an)"
+          git config --global user.email "$(git log -1 --format=%ae)"
+          git fetch --quiet --force --tags https://github.com/gramps-project/gramps-web || echo "upstream's tags could not be fetched"
+          mkdir -p "$RUNNER_TEMP/fc/res"
+          if [ -n "$FC_BODY" ]; then echo "$FC_BODY" | base64 -d > "$RUNNER_TEMP/fc/pr-body.md"; echo "PR_BODY_FILE=$RUNNER_TEMP/fc/pr-body.md" >> "$GITHUB_ENV"; fi
+          cat > "$RUNNER_TEMP/fc/run.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FC_NAME" | base64 -d > "$r/$i.name"
+          echo "$FC_CMD" | base64 -d > "$RUNNER_TEMP/fc/cmd-$i.sh"
+          echo "$ $(cat "$RUNNER_TEMP/fc/cmd-$i.sh")"
+          s=$(date +%s)
+          bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/$i.code"
+          if [ "$c" -ne 0 ]; then
+            echo "::warning::$(cat "$r/$i.name") failed (exit $c); running it once more"
+            bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.rerun.out"
+            echo "${PIPESTATUS[0]}" > "$r/$i.rerun.code"
+          fi
+          echo $(( $(date +%s) - s )) > "$r/$i.seconds"
+          exit 0
+          FACTORY_EOF
+          cat > "$RUNNER_TEMP/fc/setup.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FS_CMD" | base64 -d > "$RUNNER_TEMP/fc/setup-$i.sh"
+          unset FS_CMD
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/fc/setup-$i.sh" 2>&1 | tee "$r/setup-$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/setup-$i.code"
+          [ "$c" -eq 0 ] || echo "::warning::setup step failed (exit $c)"
+          exit 0
+          FACTORY_EOF
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: package managers
+        run: corepack enable || true
+      - name: "check 1: install"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: aW5zdGFsbA==
+          FC_CMD: bnBtIGNp
+        run: bash "$RUNNER_TEMP/fc/run.sh" 0
+      - name: "check 2: lint"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: bGludA==
+          FC_CMD: bnBtIHJ1biBsaW50
+        run: bash "$RUNNER_TEMP/fc/run.sh" 1
+      - name: "check 3: typecheck"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: dHlwZWNoZWNr
+          FC_CMD: bnBtIHJ1biB0eXBlY2hlY2s=
+        run: bash "$RUNNER_TEMP/fc/run.sh" 2
+      - name: results
+        if: always()
+        run: |
+          df -h / || true
+          cd "$RUNNER_TEMP/fc/res" && for f in *.out; do [ -f "$f" ] && tail -c 200000 "$f" > "$f.tail" && mv "$f.tail" "$f"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: factory-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc/res
+          retention-days: 7
